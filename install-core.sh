@@ -5,7 +5,7 @@ REPO="eightgame/abrtunnel"
 VER="${VER:-v0.3.0}"
 DEST="${DEST:-/usr/local/bin/abrtc}"
 ASSET="abrtc-x86_64-linux"
-SHA256="${SHA256:-060396b3c05893c8e2101d03ead0badd67259bf6e66aee7d5e3f9a9517b2f7cc}"
+SHA256="${SHA256:-6e9a37667ddb075d055d3d69f86a1f420bd655c799b810e39be99b402ad9ca40}"
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
