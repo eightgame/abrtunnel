@@ -51,7 +51,7 @@ fn pad(data: &[u8]) -> Vec<u8> {
     r ^= r << 13;
     r ^= r >> 7;
     r ^= r << 17;
-    let extra = (r % 33) as usize;
+    let extra = (r % 9) as usize;
     for i in 0..extra {
         v.push((r >> (i % 8)) as u8);
     }
@@ -123,7 +123,6 @@ async fn write_frame(
     out.extend_from_slice(&(n as u32).to_be_bytes());
     out.extend_from_slice(&ct[..n]);
     wr.write_all(&out).await?;
-    wr.flush().await?;
     Ok(())
 }
 
@@ -189,7 +188,7 @@ async fn handle_visitor(
     let tx = ctx.tx.clone();
     let ctx2 = ctx.clone();
     tokio::spawn(async move {
-        let mut buf = [0u8; 32768];
+        let mut buf = [0u8; 60000];
         loop {
             match vr.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
@@ -409,7 +408,7 @@ async fn client_once(
                         let tx2 = tx.clone();
                         let streams2 = streams.clone();
                         tokio::spawn(async move {
-                            let mut buf = [0u8; 32768];
+                            let mut buf = [0u8; 60000];
                             loop {
                                 match trd.read(&mut buf).await {
                                     Ok(0) | Err(_) => break,
