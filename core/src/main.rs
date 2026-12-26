@@ -29,6 +29,45 @@ const T_PING: u8 = 4;
 const MAX_FRAME: usize = 65535 + 64;
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 
+
+fn rnd() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
+        .unwrap_or(0)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// DATA payload: [u16 data_len][data][random padding 0..32]
+fn pad(data: &[u8]) -> Vec<u8> {
+    if data.len() > 65535 {
+        return data.to_vec();
+    }
+    let mut v = Vec::with_capacity(2 + data.len() + 32);
+    v.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    v.extend_from_slice(data);
+    let mut r = rnd();
+    r ^= r << 13;
+    r ^= r >> 7;
+    r ^= r << 17;
+    let extra = (r % 33) as usize;
+    for i in 0..extra {
+        v.push((r >> (i % 8)) as u8);
+    }
+    v
+}
+
+fn unpad(p: &[u8]) -> &[u8] {
+    if p.len() >= 2 {
+        let n = u16::from_be_bytes([p[0], p[1]]) as usize;
+        if n + 2 <= p.len() {
+            return &p[2..2 + n];
+        }
+    }
+    p
+}
+
 fn psk_from(token: &str) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"abrtunnel-v1:");
@@ -152,7 +191,7 @@ async fn handle_visitor(
             match vr.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx.send(frame(T_DATA, id, &buf[..n])).await.is_err() {
+                    if tx.send(frame(T_DATA, id, &pad(&buf[..n]))).await.is_err() {
                         break;
                     }
                 }
@@ -231,9 +270,10 @@ async fn server_conn(
         let payload = &f[5..];
         match t {
             T_DATA => {
+                let d = unpad(payload).to_vec();
                 let s = ctx.streams.lock().await.get(&id).cloned();
                 if let Some(s) = s {
-                    let _ = s.send(payload.to_vec()).await;
+                    let _ = s.send(d).await;
                 }
             }
             T_FIN => {
@@ -298,6 +338,20 @@ async fn client_once(
     let streams: Arc<Mutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
+    // keepalive with jitter (18s..28s)
+    {
+        let txp = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let j = 18 + (rnd() % 11);
+                tokio::time::sleep(Duration::from_secs(j)).await;
+                if txp.send(frame(T_PING, 0, &[])).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     loop {
         let f = read_frame(&mut rd, &tr).await?;
         if f.len() < 5 {
@@ -341,7 +395,7 @@ async fn client_once(
                                     Ok(0) | Err(_) => break,
                                     Ok(n) => {
                                         if tx2
-                                            .send(frame(T_DATA, id, &buf[..n]))
+                                            .send(frame(T_DATA, id, &pad(&buf[..n])))
                                             .await
                                             .is_err()
                                         {
@@ -361,9 +415,10 @@ async fn client_once(
                 }
             }
             T_DATA => {
+                let d = unpad(payload).to_vec();
                 let s = streams.lock().await.get(&id).cloned();
                 if let Some(s) = s {
-                    let _ = s.send(payload.to_vec()).await;
+                    let _ = s.send(d).await;
                 }
             }
             T_FIN => {
