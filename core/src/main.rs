@@ -92,6 +92,64 @@ fn unpad(p: &[u8]) -> &[u8] {
     p
 }
 
+fn tune_socket(sock: &TcpStream) {
+    use std::os::unix::io::AsRawFd;
+    let _ = sock.set_nodelay(true);
+    let fd = sock.as_raw_fd();
+    unsafe {
+        let t: libc::c_int = 25_000; // TCP_USER_TIMEOUT ms
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            18,
+            &t as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as u32,
+        );
+        let n: libc::c_int = 16 * 1024; // TCP_NOTSENT_LOWAT
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            25,
+            &n as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as u32,
+        );
+    }
+}
+
+async fn drain_batch(rx: &mut mpsc::Receiver<Vec<u8>>, first: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut v = vec![first];
+    let mut bytes: usize = v[0].len();
+    while bytes < 128 * 1024 {
+        match rx.try_recv() {
+            Ok(m) => {
+                bytes += m.len();
+                v.push(m);
+            }
+            Err(_) => break,
+        }
+    }
+    v
+}
+
+async fn write_many(
+    wr: &mut OwnedWriteHalf,
+    tr: &Arc<Mutex<snow::TransportState>>,
+    msgs: &[Vec<u8>],
+) -> Result<()> {
+    let mut out = Vec::with_capacity(msgs.iter().map(|m| m.len() + 68).sum());
+    for m in msgs {
+        let mut ct = vec![0u8; m.len() + 64];
+        let n = {
+            let mut t = tr.lock().await;
+            t.write_message(m, &mut ct)?
+        };
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+        out.extend_from_slice(&ct[..n]);
+    }
+    wr.write_all(&out).await?;
+    Ok(())
+}
+
 fn psk_from(token: &str) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"abrtunnel-v1:");
@@ -261,7 +319,8 @@ async fn server_conn(
     tokio::spawn(async move {
         let mut w = wr;
         while let Some(msg) = rx.recv().await {
-            if write_frame(&mut w, &trw, &msg).await.is_err() {
+            let batch = drain_batch(&mut rx, msg).await;
+            if write_many(&mut w, &trw, &batch).await.is_err() {
                 break;
             }
         }
@@ -362,6 +421,7 @@ async fn run_server(bind: String, token: String, services: HashMap<String, Strin
                 continue;
             }
         };
+        tune_socket(&sock);
         let permit = match conn_sem().clone().try_acquire_owned() {
             Ok(p) => p,
             Err(_) => {
@@ -389,6 +449,7 @@ async fn client_once(
     let mut sock = TcpStream::connect(remote)
         .await
         .map_err(|e| anyhow!("connect {remote}: {e}"))?;
+    tune_socket(&sock);
     let tr = {
         let _p = hs_sem()
             .acquire()
@@ -406,7 +467,8 @@ async fn client_once(
     tokio::spawn(async move {
         let mut w = wr;
         while let Some(msg) = rx.recv().await {
-            if write_frame(&mut w, &trw, &msg).await.is_err() {
+            let batch = drain_batch(&mut rx, msg).await;
+            if write_many(&mut w, &trw, &batch).await.is_err() {
                 break;
             }
         }
