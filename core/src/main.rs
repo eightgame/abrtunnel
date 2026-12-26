@@ -119,8 +119,11 @@ async fn write_frame(
         let mut t = tr.lock().await;
         t.write_message(plain, &mut ct)?
     };
-    wr.write_all(&(n as u32).to_be_bytes()).await?;
-    wr.write_all(&ct[..n]).await?;
+    let mut out = Vec::with_capacity(4 + n);
+    out.extend_from_slice(&(n as u32).to_be_bytes());
+    out.extend_from_slice(&ct[..n]);
+    wr.write_all(&out).await?;
+    wr.flush().await?;
     Ok(())
 }
 
@@ -186,7 +189,7 @@ async fn handle_visitor(
     let tx = ctx.tx.clone();
     let ctx2 = ctx.clone();
     tokio::spawn(async move {
-        let mut buf = [0u8; 16384];
+        let mut buf = [0u8; 32768];
         loop {
             match vr.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
@@ -215,7 +218,7 @@ async fn handle_visitor(
 async fn server_conn(
     mut sock: TcpStream,
     psk: [u8; 32],
-    services: Arc<HashMap<String, String>>,
+    active: Arc<Mutex<Option<Arc<ServerCtx>>>>,
 ) -> Result<()> {
     let tr = hs_responder(&mut sock, &psk).await?;
     let (mut rd, wr) = sock.into_split();
@@ -237,22 +240,71 @@ async fn server_conn(
         streams: Mutex::new(HashMap::new()),
         next_id: AtomicU32::new(1),
     });
+    *active.lock().await = Some(ctx.clone());
 
-    for (name, bind) in services.iter() {
-        let l = TcpListener::bind(bind)
+    let res: Result<()> = async {
+        loop {
+            let f = read_frame(&mut rd, &tr).await?;
+            if f.len() < 5 {
+                continue;
+            }
+            let t = f[0];
+            let id = u32::from_be_bytes([f[1], f[2], f[3], f[4]]);
+            let payload = &f[5..];
+            match t {
+                T_DATA => {
+                    let d = unpad(payload).to_vec();
+                    let s = ctx.streams.lock().await.get(&id).cloned();
+                    if let Some(s) = s {
+                        let _ = s.send(d).await;
+                    }
+                }
+                T_FIN => {
+                    ctx.streams.lock().await.remove(&id);
+                }
+                T_PING => {
+                    let _ = ctx.tx.send(frame(T_PING, id, &[])).await;
+                }
+                _ => {}
+            }
+        }
+    }
+    .await;
+
+    {
+        let mut a = active.lock().await;
+        let cur = a.clone();
+        if let Some(c) = cur {
+            if Arc::ptr_eq(&c, &ctx) {
+                *a = None;
+            }
+        }
+    }
+    res
+}
+
+async fn run_server(bind: String, token: String, services: HashMap<String, String>) -> Result<()> {
+    let psk = psk_from(&token);
+    let active: Arc<Mutex<Option<Arc<ServerCtx>>>> = Arc::new(Mutex::new(None));
+
+    // bind the public service ports ONCE (survive client reconnects)
+    for (name, b) in services.iter() {
+        let l2 = TcpListener::bind(b)
             .await
-            .map_err(|e| anyhow!("bind {bind}: {e}"))?;
+            .map_err(|e| anyhow!("bind {b}: {e}"))?;
         let name = name.clone();
-        let ctx = ctx.clone();
+        let active = active.clone();
         tokio::spawn(async move {
             loop {
-                match l.accept().await {
+                match l2.accept().await {
                     Ok((v, _)) => {
-                        let name = name.clone();
-                        let ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            handle_visitor(v, name, ctx).await;
-                        });
+                        let ctx = active.lock().await.clone();
+                        if let Some(ctx) = ctx {
+                            let name = name.clone();
+                            tokio::spawn(async move {
+                                handle_visitor(v, name, ctx).await;
+                            });
+                        }
                     }
                     Err(_) => break,
                 }
@@ -260,38 +312,6 @@ async fn server_conn(
         });
     }
 
-    loop {
-        let f = read_frame(&mut rd, &tr).await?;
-        if f.len() < 5 {
-            continue;
-        }
-        let t = f[0];
-        let id = u32::from_be_bytes([f[1], f[2], f[3], f[4]]);
-        let payload = &f[5..];
-        match t {
-            T_DATA => {
-                let d = unpad(payload).to_vec();
-                let s = ctx.streams.lock().await.get(&id).cloned();
-                if let Some(s) = s {
-                    let _ = s.send(d).await;
-                }
-            }
-            T_FIN => {
-                ctx.streams.lock().await.remove(&id);
-            }
-            T_PING => {
-                let _ = ctx.tx.send(frame(T_PING, id, &[])).await;
-            }
-            _ => {}
-        }
-    }
-    #[allow(unreachable_code)]
-    Ok(())
-}
-
-async fn run_server(bind: String, token: String, services: HashMap<String, String>) -> Result<()> {
-    let psk = psk_from(&token);
-    let services = Arc::new(services);
     let l = TcpListener::bind(&bind)
         .await
         .map_err(|e| anyhow!("bind {bind}: {e}"))?;
@@ -301,9 +321,9 @@ async fn run_server(bind: String, token: String, services: HashMap<String, Strin
     }
     loop {
         let (sock, peer) = l.accept().await?;
-        let services = services.clone();
+        let active = active.clone();
         tokio::spawn(async move {
-            if let Err(e) = server_conn(sock, psk, services).await {
+            if let Err(e) = server_conn(sock, psk, active).await {
                 eprintln!("server: conn {peer} ended: {e}");
             }
         });
@@ -389,7 +409,7 @@ async fn client_once(
                         let tx2 = tx.clone();
                         let streams2 = streams.clone();
                         tokio::spawn(async move {
-                            let mut buf = [0u8; 16384];
+                            let mut buf = [0u8; 32768];
                             loop {
                                 match trd.read(&mut buf).await {
                                     Ok(0) | Err(_) => break,
