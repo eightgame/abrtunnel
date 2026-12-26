@@ -26,6 +26,8 @@ const T_OPEN: u8 = 1;
 const T_DATA: u8 = 2;
 const T_FIN: u8 = 3;
 const T_PING: u8 = 4;
+const T_HELLO: u8 = 6;
+const PROTO_VER: u8 = 2;
 const MAX_FRAME: usize = 65535 + 64;
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -332,6 +334,7 @@ async fn server_conn(
         next_id: AtomicU32::new(1),
     });
     *active.lock().await = Some(ctx.clone());
+    let _ = tx.send(frame(T_HELLO, 0, &[PROTO_VER])).await;
 
     let res: Result<()> = async {
         loop {
@@ -476,6 +479,7 @@ async fn client_once(
 
     let streams: Arc<Mutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let _ = tx.send(frame(T_HELLO, 0, &[PROTO_VER])).await;
 
     // keepalive with jitter (18s..28s)
     {
@@ -568,6 +572,11 @@ async fn client_once(
                 streams.lock().await.remove(&id);
             }
             T_PING => {}
+            T_HELLO => {
+                if payload.first().copied() != Some(PROTO_VER) {
+                    eprintln!("client: peer protocol {:?} (ours {PROTO_VER})", payload.first());
+                }
+            }
             _ => {}
         }
     }
@@ -576,16 +585,26 @@ async fn client_once(
 async fn run_client(remote: String, token: String, targets: HashMap<String, String>) -> Result<()> {
     let psk = psk_from(&token);
     let targets = Arc::new(targets);
-    eprintln!("abrtc client -> {remote}");
+    let remotes: Vec<String> = remote
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if remotes.is_empty() {
+        return Err(anyhow!("no --remote given"));
+    }
+    eprintln!("abrtc client -> {}", remotes.join(", "));
     for (n, a) in targets.iter() {
         eprintln!("  service {n} -> dial {a}");
     }
+    let mut i = 0usize;
     loop {
-        if let Err(e) = client_once(&remote, psk, targets.clone()).await {
-            eprintln!("client: {e}; reconnecting in 2s");
-        } else {
-            eprintln!("client: disconnected; reconnecting in 2s");
+        let r = &remotes[i % remotes.len()];
+        match client_once(r, psk, targets.clone()).await {
+            Ok(()) => eprintln!("client: {r} disconnected; trying next in 2s"),
+            Err(e) => eprintln!("client: {r}: {e}; trying next in 2s"),
         }
+        i += 1;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
