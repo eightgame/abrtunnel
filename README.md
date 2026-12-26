@@ -5,6 +5,10 @@
 A one-line reverse tunnel: **rathole core (TCP + Noise + SMUX)** + `nxl` manager (Python, stdlib).
 Free, MIT, no license server, no account. Works on any RFC1920/22… no — on any Linux box.
 
+## Documentation
+
+- 📖 [راهنمای کامل نصب (فارسی)](INSTALL.md)
+
 ## Install (both servers)
 
 ```bash
