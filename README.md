@@ -1,3 +1,5 @@
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Release](https://img.shields.io/github/v/release/shahabsahneh/abrtunnel?color=green)](https://github.com/shahabsahneh/abrtunnel/releases)
+
 # AbrTunnel
 
 A one-line reverse tunnel: **rathole core (TCP + Noise + SMUX)** + `nxl` manager (Python, stdlib).
