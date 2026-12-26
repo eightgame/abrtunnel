@@ -1,185 +1,100 @@
-# راهنمای نصب AbrTunnel
+# نصب و راه‌اندازی AbrTunnel (abrtc)
 
-AbrTunnel = هستهٔ **rathole** (TCP + Noise + SMUX) + منیجر **nxl** (پایتون، فقط stdlib).
+هستهٔ رسمی: **abrtc** — Rust · TCP + Noise (PSK) + مالتی‌پلکس استریم · MIT
+(نسخهٔ قدیمی مبتنی بر rathole به `legacy/` منتقل شده و پشتیبانی نمی‌شود.)
 
-## پیش‌نیازها
+## پیش‌نیاز
+- لینوکس x86_64 (اوبونتو ۲۰/۲۲/۲۴ · دبیان ۱۱/۱۲) · `root` · `systemd` · `curl`
+- یک پورت آزاد برای کنترل تونل (پیش‌فرض 4000)
 
-| مورد | مقدار |
+## نصب (هر دو سرور) — با بررسی sha256
+```bash
+curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install-core.sh | bash
+```
+اسکریپت: دانلود به فایل موقت → بررسی `sha256sum` → `install -m755` در `/usr/local/bin/abrtc`.
+
+بررسی: `abrtc --version`
+
+## توکن (مهم!)
+توکن را در آرگومان خط فرمان نگذار (در `ps` دیده می‌شود):
+```bash
+mkdir -p /etc/abrtunnel && chmod 700 /etc/abrtunnel
+openssl rand -hex 32 > /etc/abrtunnel/token && chmod 600 /etc/abrtunnel/token
+```
+یا `ABRT_TOKEN=...` در محیط سرویس.
+
+## سرور (ورودی، مثلاً ایران)
+```bash
+abrtc server --bind 0.0.0.0:4000 \
+  --token-file /etc/abrtunnel/token \
+  --service socks=127.0.0.1:1080
+```
+- `--service NAME=LISTEN` پورت عمومی هر سرویس (یک‌بار در استارت bind می‌شود)
+- سرویس systemd نمونه:
+```ini
+[Unit]
+Description=AbrTunnel core server
+After=network-online.target
+[Service]
+ExecStart=/usr/local/bin/abrtc server --bind 0.0.0.0:4000 --token-file /etc/abrtunnel/token --service socks=127.0.0.1:1080
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target
+```
+
+## کلاینت (خروجی، مثلاً خارج)
+```bash
+abrtc client --remote <IP-سرور>:4000 \
+  --token-file /etc/abrtunnel/token \
+  --service socks=127.0.0.1:1080
+```
+`--service NAME=TARGET`: آدرس مقصدی که ترافیک به آن فرستاده می‌شود (مثلاً socks داخلی xray).
+
+## چند سرویس
+```bash
+abrtc server --bind 0.0.0.0:4000 --token-file /etc/abrtunnel/token socks=127.0.0.1:1080 web=127.0.0.1:8080
+abrtc client --remote IP:4000 --token-file /etc/abrtunnel/token socks=127.0.0.1:1080 web=127.0.0.1:80
+```
+
+## گزینه‌ها
+```
+--token-file FILE | ABRT_TOKEN | --token TOKEN (ناامن)
+--version / -V
+محدودیت‌ها (ثابت): handshake timeout 10s · idle timeout 75s · max conns 64 ·
+                   max streams 256/تونل · max handshake هم‌زمان 16
+```
+
+## تست
+```bash
+curl -s --socks5-hostname 127.0.0.1:1080 https://api.ipify.org   # باید IP خروجی بدهد
+curl -s -o /dev/null -w "%{http_code}\n" --socks5-hostname 127.0.0.1:1080 https://www.gstatic.com/generate_204  # 204
+```
+تست یکپارچهٔ محلی (بدون root):
+```bash
+bash tests/integration.sh     # ۴ تست: تونل · reconnect پس از kill کلاینت · توکن غلط · بدنهٔ ۵۰۰KB
+```
+
+## عیب‌یابی
+| مشکل | راه‌حل |
 |---|---|
-| سیستم | لینوکس x86_64 (اوبونتو ۲۰/۲۲/۲۴ · دبیان ۱۱/۱۲) |
-| دسترسی | `root` |
-| نیازمندی | `python3` ، `curl` ، `systemd` |
-| پورت | یک پورت آزاد روی سرور ورودی (پیشنهاد: `4000`) |
+| `Address already in use` | سرویس/پورت مشغول است → پورت دیگر یا سرویس قدیمی را stop کن |
+| `connection refused` | فایروال (ufw allow IP) یا سرور ورودی خاموش |
+| `decrypt error` | توکن اشتباه (کلاینت و سرور باید یکی باشند) |
+| `handshake timeout` | شبکه/فایروال بین دو طرف |
+| `idle timeout` | مسیر قطع شده؛ کلاینت خودکار reconnect می‌کند |
+| بعد از restart سرور | کانفیگ listenerها یک‌بار bind می‌شوند؛ کلاینت همان توکن را دارد → وصل می‌شود |
 
-> اگه `python3` نبود: `apt update && apt install -y python3 curl`
+## امنیت — نکات مهم
+- `NNpsk0` فقط با PSK احراز هویت می‌کند (کلید استاتیک سرور ندارد) → توکن = کلید.
+  برای سرویس عمومی، جلوی آن TLS/REALITY بگذار (xray) و توکن را قوی و محرمانه نگه دار.
+- پورت کنترل را روی ۴۴۳ نگذار یا (بهتر) پشت TLS/REALITY ببر تا اثر انگشت Noise خام نداشته باشد.
+- فایروال: `ufw allow from <IP-کلاینت> to any port 4000 proto tcp`
 
----
-
-## ۱) نصب (روی **هر دو** سرور) — یک خط
-
+## حذف
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install.sh | bash
+systemctl disable --now abrtc 2>/dev/null; rm -f /usr/local/bin/abrtc
 ```
-
-چه کاری می‌کند؟
-
-1. دانلود و نصب `rathole v0.5.0` در `/usr/local/bin/rathole`
-2. نصب منیجر در `/usr/local/bin/nxl` + اسم مستعار `/usr/local/bin/abrtunnel`
-3. پایان: `nxl --help`
-
-تست نصب:
-
-```bash
-nxl --help
-rathole --version
-```
-
-### نصب دستی (اگه اسکریپت را نمی‌خواهی)
-
-```bash
-# باینری rathole
-cd /tmp
-curl -fsSLO https://github.com/rathole-org/rathole/releases/download/v0.5.0/rathole-x86_64-unknown-linux-gnu.zip
-python3 -c "import zipfile;zipfile.ZipFile('rathole-x86_64-unknown-linux-gnu.zip').extractall('.')"
-install -m755 rathole /usr/local/bin/rathole
-
-# منیجر nxl
-curl -fsSL -o /usr/local/bin/nxl https://raw.githubusercontent.com/eightgame/abrtunnel/main/nxl.py
-chmod 755 /usr/local/bin/nxl
-ln -sf /usr/local/bin/nxl /usr/local/bin/abrtunnel
-```
-
----
-
-## ۲) راه‌اندازی — سمت سرور (ورودی)
-
-روی سروری که **IP عمومی‌اش را داری** (مثلاً سرور ایران):
-
-```bash
-TOKEN=$(openssl rand -hex 16)
-nxl server 4000 $TOKEN socks:1080
-```
-
-خروجی:
-
-```
-server up on :4000 · services: ['socks:1080']
-public key: <PUBLIC-KEY>
-→ on the client run: nxl client <ip> 4000 <TOKEN> <PUBLIC-KEY> socks=127.0.0.1:1080
-```
-
-- پورت `4000` کنترل تونل است (`0.0.0.0:4000`)
-- سرویس `socks:1080` یعنی `127.0.0.1:1080` روی سرور ورودی باز می‌شود و ترافیکش به کلاینت می‌رود
-- `TOKEN` و `PUBLIC-KEY` را کپی کن (فقط در کلاینت لازمند)
-- سرویس systemd به اسم `abrtunnel` خودکار ساخته و روشن می‌شود
-
-باز کردن پورت در فایروال (اگه UFW داری):
-
-```bash
-ufw allow 4000/tcp
-```
-
----
-
-## ۳) راه‌اندازی — سمت کلاینت (خروج/مقصد)
-
-روی سرور دوم (جایی که ترافیک باید از آن خارج شود):
-
-```bash
-nxl client <IP-سرور-ورودی> 4000 <TOKEN> <PUBLIC-KEY> socks=127.0.0.1:1080
-```
-
-نمونه:
-
-```bash
-nxl client 203.0.113.10 4000 a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6 <PUBLIC-KEY> socks=127.0.0.1:1080
-```
-
-- `socks=127.0.0.1:1080` آدرس **مقصد محلی** روی کلاینت است؛ `127.0.0.1:1080` یعنی SOCKS داخلیِ xray/WireGuard/…؛ **یا هر سرویسی** مثل `ssh=127.0.0.1:22` یا `web=127.0.0.1:8080`
-- چند سرویس با فاصله:
-
-```bash
-nxl client <IP> 4000 <TOKEN> <PUBLIC-KEY> socks=127.0.0.1:1080 ssh=127.0.0.1:22 web=127.0.0.1:8080
-```
-
----
-
-## ۴) تست
-
-روی سرور ورودی (ایران):
-
-```bash
-# آیا سرویس بالاست؟
-systemctl status abrtunnel --no-pager
-ss -tlnp | grep -E ':4000|:1080'
-
-# تست واقعی ترافیک از مسیر تونل
-curl -s --socks5-hostname 127.0.0.1:1080 https://api.ipify.org    # باید IP سرور خروجی را بدهد
-curl -s -o /dev/null -w "%{http_code}\n" --socks5-hostname 127.0.0.1:1080 https://www.gstatic.com/generate_204   # 204
-```
-
-سرعت تقریبی:
-
-```bash
-curl -o /dev/null -w "%{speed_download} B/s\n" --socks5-hostname 127.0.0.1:1080 \
-  "https://speed.cloudflare.com/__down?bytes=10000000"
-```
-
----
-
-## ۵) مدیریت روزمره
-
-```bash
-nxl status      # وضعیت سرویس + لاگ کوتاه
-nxl logs 50     # ۵۰ خط آخر لاگ
-nxl restart
-nxl stop
-nxl start
-nxl delete      # حذف کانفیگ + سرویس
-```
-
-فایل‌ها:
-
-```
-/root/nxl/tunnel.toml                    کانفیگ
-/etc/systemd/system/abrtunnel.service    یونیت systemd
-/usr/local/bin/rathole                   هسته
-/usr/local/bin/nxl                       منیجر
-```
-
----
-
-## ۶) عیب‌یابی
-
-| مشکل | علت / راه‌حل |
-|---|---|
-| `nxl: command not found` | نصب را دوباره اجرا کن؛ `echo $PATH` را چک کن (`/usr/local/bin`) |
-| `Address already in use` | پورت `4000` مشغول است → پورت دیگری بده: `nxl server 4100 ...` |
-| `connection refused` در کلاینت | پورت روی فایروال باز نیست (`ufw allow 4000/tcp` / فایروال ابری) یا سرور ورودی خاموش است |
-| `handshake` / `decrypt` error | `TOKEN` یا `PUBLIC-KEY` اشتباه است — کلاینت را با همان‌های خروجی سرور اجرا کن |
-| وصل می‌شود ولی اینترنت ندارد | سرویس مقصد روی کلاینت بالا نیست (مثلاً `127.0.0.1:1080` روی کلاینت باید واقعاً باز باشد) |
-| بعد از `nxl server` دوباره اجرا شد و کلید عوض شد | هر بار `nxl server` کلید Noise تازه می‌سازد → `PUBLIC-KEY` جدید را در کلاینت بگذار |
-| می‌خواهی پورت ۸۰/۴۴۳ را برای پورتِ تونل نگذاری | برای کنترل تونل از پورت غیرمعمول استفاده کن (۴۰۰۰ به بعد) |
-
-لاگ کامل:
-
-```bash
-journalctl -u abrtunnel -n 100 --no-pager
-```
-
----
-
-## ۷) حذف
-
-```bash
-nxl delete
-rm -f /usr/local/bin/nxl /usr/local/bin/abrtunnel /usr/local/bin/rathole
-```
-
----
-
-## نکته امنیتی
-
-- `PUBLIC-KEY` را عمومی نکن؛ `TOKEN` هم مثل رمز است.
-- پورت کنترل را در صورت امکان به IP کلاینت محدود کن: `ufw allow from <CLIENT-IP> to any port 4000 proto tcp`
-- این تونل خودش رمزنگاری Noise دارد؛ رویش هر سرویسی (VLESS/Reality، Hysteria2، …) بگذار تا لایهٔ دوم امنیتی داشته باشی.

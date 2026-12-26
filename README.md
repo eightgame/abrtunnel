@@ -3,294 +3,73 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/eightgame/abrtunnel?color=green)](https://github.com/eightgame/abrtunnel/releases)
 
-**یک تونل معکوس (reverse tunnel) سریع و ساده بین دو سرور لینوکسی — با یک دستور نصب، یک دستور راه‌اندازی.**
-
-AbrTunnel = هستهٔ **abrtc** — نوشتهٔ خودمان با **Rust** (TCP + Noise PSK + مالتی‌پلکس استریم) + نصب‌کنندهٔ تک‌خطی.
-(نسخهٔ اولیهٔ `nxl` هم در ریپو هست؛ ولی هستهٔ رسمی الان **abrtc (Rust)** است.)
-ترافیک هر پورت یا سرویس محلی روی سرور مقصد را از پشت سرور مبدأ (بدون IP عمومی/پورت باز روی مقصد) عبور می‌دهد.
+**تونل معکوس (reverse tunnel) با هستهٔ Rust خودمان: `abrtc`** — TCP + Noise (PSK) + مالتی‌پلکس استریم، یک دستور برای هر طرف.
 
 ```
-┌──────────────┐        TCP + Noise (رمزنگاری‌شده)        ┌──────────────────┐
-│  سرور ورودی  │  :4000  ←────── تونل معکوس ──────→      │  سرور خروجی      │
-│  (ایران)     │                                          │  (خارج)          │
-│              │                                          │                  │
-│ :1080 socks  │ ─────────── ترافیک ───────────→  127.0.0.1:1080 (xray/vpn) │
-└──────────────┘                                          └──────────────────┘
+┌──────────────┐   TCP + Noise_NNpsk0 (رمزنگاری‌شده)   ┌──────────────────┐
+│ سرور ورودی   │ ◄───────  تونل معکوس (4000)  ───────  │  سرور خروجی      │
+│ (ایران)      │                                       │  (خارج)          │
+│ :1080 socks  │ ────────  استریم‌های mux  ──────────►  │ 127.0.0.1:1080   │
+└──────────────┘                                       └──────────────────┘
 ```
 
----
-
-## فهرست
-
-- [قابلیت‌ها](#قابلیتها)
-- [چطور کار می‌کند](#چطور-کار-میکند)
-- [نصب](#نصب)
-- [شروع سریع](#شروع-سریع)
-- [دستورات](#دستورات)
-- [مرجع کانفیگ](#مرجع-کانفیگ)
-- [امنیت](#امنیت)
-- [محدودیت‌ها (صادقانه)](#محدودیتها-صادقانه)
-- [نقشهٔ راه](#نقشهٔ-راه)
-- [عیب‌یابی](#عیبیابی)
-- [سؤالات متداول](#سؤالات-متداول)
-- [لایسنس و اعتبارها](#لایسنس-و-اعتبارها)
-
----
-
-## قابلیت‌ها
-
-| قابلیت | توضیح |
-|---|---|
-| 🔐 **رمزنگاری Noise** | هندشیک Noise (X25519 + ChaChaPoly + BLAKE2s) — بدون گواهی، بدون TLS، بدون دامنه |
-| ⚡ **سرعت بالا** | تست‌شده ~۷ MB/s روی لینک ۱ هسته/۱GB (گلوگاه شبکه است، نه تونل) |
-| 🧵 **SMUX** | چند استریم روی یک اتصال فیزیکی → هندشیک کم، تأخیر کم |
-| 🔁 **تونل معکوس** | سرور مقصد لازم نیست IP عمومی یا پورت باز داشته باشد؛ اتصال را سمت مقصد آغاز می‌کند |
-| 🎯 **نگاشت چند سرویس** | هر تعداد پورت/سرویس را با یک تونل عبور بده: `socks:1080 ssh:22 web:8080` |
-| 🧰 **نصب یه‌خطی** | `curl … install.sh \| bash` — فقط `python3` و `curl` لازم دارد |
-| ⚙️ **systemd خودکار** | سرویس `abrtunnel` ساخته، فعال و روی بوت اجرا می‌شود (`Restart=always`) |
-| 🧑‍💻 **یک دستور برای هر طرف** | `nxl server …` و `nxl client …` — بقیه‌اش خودکار |
-| 🪛 **مدیریت ساده** | `nxl status / logs / restart / stop / start / delete` |
-| 🧪 **تست‌پذیر** | با `curl --socks5-hostname` بلافاصله مسیر را تست کن |
-| 📦 **کم‌حجم** | هستهٔ rathole ~۱٫۲MB باینری؛ منیجر ~۳٫۵KB پایتون |
-| 🆓 **رایگان و آزاد** | MIT · بدون لایسنس‌سرور · بدون حساب کاربری · بدون تلفن‌خانگی |
-| 🐧 **لینوکس x86_64** | اوبونتو ۲۰/۲۲/۲۴ · دبیان ۱۱/۱۲ · هر توزیعی با systemd |
-
----
-
-## چطور کار می‌کند
-
-1. روی **سرور ورودی** دستور `nxl server 4000 <TOKEN> socks:1080` را می‌زنی.
-   - پورت `0.0.0.0:4000` برای کنترل تونل باز می‌شود.
-   - یک جفت‌کلید Noise تازه ساخته می‌شود و `public key` چاپ می‌شود.
-   - `127.0.0.1:1080` روی همین سرور باز می‌شود (سرویس `socks`).
-2. روی **سرور خروجی** دستور `nxl client <IP> 4000 <TOKEN> <PUBLIC-KEY> socks=127.0.0.1:1080` را می‌زنی.
-   - کلاینت به `IP:4000` وصل می‌شود، هندشیک Noise را انجام می‌دهد، `TOKEN` را چک می‌کند.
-   - سرویس `socks` را به `127.0.0.1:1080` همان سرور خروجی وصل می‌کند.
-3. هر کس به `ورودی:1080` وصل شود، ترافیکش از داخل تونل به `خروجی:127.0.0.1:1080` می‌رود.
-
-**چرا معکوس؟** چون سرور خروجی (خارج) می‌تواند به ورودی (ایران) وصل شود، ولی برعکسش ممکن است فیلتر باشد. پس اتصال را همیشه سمت خارج شروع می‌کنیم.
-
----
+## قابلیت‌ها (وضعیت واقعی v0.3.0)
+- 🔐 **Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s** — توکن مشترک به‌صورت PSK (بدون گواهی/TLS)
+- 🧵 **مالتی‌پلکس استریم** — فریم `[type u8][stream_id u32][payload]` · OPEN/DATA/FIN/PING
+- 🎯 **چند سرویس هم‌زمان** با یک تونل (`socks:1080 web:8080 ...`)
+- ♻️ **reconnect خودکار** کلاینت (۲ ثانیه) + listener سرویس‌ها یک‌بار bind می‌شود (پس از قطع کلاینت نمی‌میرد)
+- 🛡️ **محدودیت‌ها**: handshake timeout 10s · idle timeout 75s · max 64 اتصال · max 256 استریم · max 16 handshake هم‌زمان
+- 🎭 **padding تصادفی** روی DATA (۰..۸ بایت، RNG از `/dev/urandom`) · keepalive با jitter (۱۸..۲۸ ثانیه)
+- 🧰 **نصب یه‌خطی با بررسی sha256** · توکن از فایل (`--token-file`) یا env (نه در argv)
+- ⚡ **سرعت**: تست واقعی روی مسیر ایران↔استانبول: ۴.۷–۱۱ MB/s (گلوگاه شبکه)
+- 📦 باینری ~۱MB · وابستگی فقط libc · MIT
 
 ## نصب
-
-پیش‌نیاز: لینوکس x86_64 با `root` و `python3` و `curl` و `systemd`.
-
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install-core.sh | bash
 ```
-
-نصب دستی و توضیح کامل: [INSTALL.md](INSTALL.md)
-
-بررسی نصب:
-
-```bash
-nxl --help
-rathole --version
-```
-
----
+راهنمای کامل: [INSTALL.md](INSTALL.md)
 
 ## شروع سریع
-
-**سرور ورودی (مثلاً ایران):**
-
 ```bash
-TOKEN=$(openssl rand -hex 16)
-nxl server 4000 $TOKEN socks:1080
-# خروجی: public key: xxxxx
+# توکن (در فایل، نه در آرگومان)
+mkdir -p /etc/abrtunnel && chmod 700 /etc/abrtunnel
+openssl rand -hex 32 > /etc/abrtunnel/token && chmod 600 /etc/abrtunnel/token
+
+# سرور (ورودی)
+abrtc server --bind 0.0.0.0:4000 --token-file /etc/abrtunnel/token --service socks=127.0.0.1:1080
+
+# کلاینت (خروجی)
+abrtc client --remote <IP-سرور>:4000 --token-file /etc/abrtunnel/token --service socks=127.0.0.1:1080
 ```
+تست: `curl -s --socks5-hostname 127.0.0.1:1080 https://api.ipify.org` · تست یکپارچه: `bash tests/integration.sh`
 
-**سرور خروجی (مثلاً خارج):**
-
+## ساخت از سورس
 ```bash
-nxl client <IP-ورودی> 4000 <TOKEN> <PUBLIC-KEY> socks=127.0.0.1:1080
+cd core && cargo build --release     # → core/target/release/abrtc
 ```
 
-**تست (روی سرور ورودی):**
-
-```bash
-curl -s --socks5-hostname 127.0.0.1:1080 https://api.ipify.org     # باید IP سرور خروجی را بدهد
-curl -s -o /dev/null -w "%{http_code}\n" --socks5-hostname 127.0.0.1:1080 https://www.gstatic.com/generate_204   # 204
+## ساختار ریپو
 ```
-
----
-
-## دستورات
-
-```bash
-nxl server <port> <token> [name:port ...]        # راه‌اندازی سرور ورودی
-nxl client <ip> <port> <token> <pubkey> [name=addr ...]   # راه‌اندازی کلاینت
-nxl status                                       # وضعیت سرویس + لاگ کوتاه
-nxl logs [n]                                     # n خط آخر لاگ (پیش‌فرض ۵۰)
-nxl start | stop | restart
-nxl delete                                       # حذف کانفیگ + سرویس systemd
-nxl --help
+core/          هستهٔ Rust (abrtc) — src/main.rs
+tests/         تست یکپارچهٔ محلی (integration.sh)
+install-core.sh نصب‌کننده با sha256
+legacy/        نسخهٔ قدیمی مبتنی بر rathole (nxl) — فقط مرجع، پشتیبانی نمی‌شود
 ```
-
-**چند سرویس با هم:**
-
-```bash
-# سرور
-nxl server 4000 $TOKEN socks:1080 ssh:2222 web:8080
-# کلاینت
-nxl client <IP> 4000 $TOKEN <PUBKEY> socks=127.0.0.1:1080 ssh=127.0.0.1:22 web=127.0.0.1:8080
-```
-
----
-
-## مرجع کانفیگ
-
-فایل‌ها ساختهٔ خود `nxl` هستند:
-
-| مسیر | توضیح |
-|---|---|
-| `/root/nxl/tunnel.toml` | کانفیگ rathole (سرور یا کلاینت) |
-| `/etc/systemd/system/abrtunnel.service` | یونیت systemd |
-| `/usr/local/bin/rathole` | هستهٔ تونل |
-| `/usr/local/bin/nxl` | منیجر (+ شورت‌کات `abrtunnel`) |
-
-نمونهٔ کانفیگ سرور:
-
-```toml
-[server]
-bind_addr = "0.0.0.0:4000"
-default_token = "TOKEN"
-
-[server.transport]
-type = "noise"
-
-[server.transport.noise]
-local_private_key = "PRIVATE-KEY"
-
-[server.services.socks]
-bind_addr = "127.0.0.1:1080"
-```
-
-نمونهٔ کانفیگ کلاینت:
-
-```toml
-[client]
-remote_addr = "IP:4000"
-default_token = "TOKEN"
-
-[client.transport]
-type = "noise"
-
-[client.transport.noise]
-remote_public_key = "PUBLIC-KEY"
-
-[client.services.socks]
-local_addr = "127.0.0.1:1080"
-```
-
----
-
-## امنیت
-
-- **رمزنگاری:** هندشیک Noise، کلیدها X25519؛ توکن هم داخل کانال رمزنگاری‌شده چک می‌شود.
-- **کلید تازه در هر نصب:** هر بار `nxl server` اجرا شود، جفت‌کلید Noise تازه می‌سازد → `PUBLIC-KEY` جدید باید در کلاینت گذاشته شود.
-- **توکن:** ۱۶ بایت تصادفی (`openssl rand -hex 16`)؛ مثل رمز با آن رفتار کن.
-- **فایروال:** فقط پورت کنترل (پیش‌فرض ۴۰۰۰) باید باز باشد - و بهتر است به IP کلاینت محدود شود:
-  ```bash
-  ufw allow from <CLIENT-IP> to any port 4000 proto tcp
-  ```
-- **پورت‌های حساس:** پورت کنترل را روی ۸۰/۴۴۳ نگذار؛ پورت غیرمعمول (۴۰۰۰ به بعد) انتخاب کن.
-- **لایهٔ دوم (توصیه):** روی این تونل یک پروتکل دیگر (VLESS/Reality، Hysteria2، …) بگذار تا دو لایه امنیت داشته باشی.
-- **فایل‌ها:** `/root/nxl` و فایل‌ها را `chmod 600` نگه دار (خود `nxl` می‌سازد).
-
----
 
 ## محدودیت‌ها (صادقانه)
-
-- **هستهٔ فعلی `abrtc` است**: کد Rust نوشتهٔ خودمان (بدون rathole) — Noise PSK + مالتی‌پلکس. (مسیر قدیمی `nxl` هم در ریپو مانده است.)
-- **فعلاً یک پروتکل:** فقط `TCP + Noise`. (WS/TLS/Hysteria/KCP فعلاً در این ریپو نیست.)
-- **بدون padding/jitter و multi-path** — این‌ها در نقشهٔ راه v0.2 هستند (فقط rathole خام الان فعال است).
-- **فقط x86_64:** باینری rathole برای معماری‌های دیگر باید دستی عوض شود.
-- **IPv6:** کانفیگ پیش‌فرض IPv4 است (rathole IPv6 هم پشتیبانی می‌کند ولی nxl هنوز پارامتر جدا ندارد).
-- **بدون احراز هویت چندکاربره:** یک توکن برای هر تونل.
-
----
+- هندشیک فقط PSK دارد (کلید استاتیک سرور ندارد) → احراز هویت سرور فقط با توکن است؛
+  برای سرویس عمومی جلوی آن TLS/REALITY بگذار.
+- پوشش DPI (TLS/REALITY/WS) و padding bucket/MTU، dummy frames، multi-path/failover، IPv6 و health endpoint هنوز نیست.
+- یک اتصال TCP (reconnect خودکار هست ولی مسیر جایگزین ندارد).
 
 ## نقشهٔ راه
-
 | نسخه | قابلیت | وضعیت |
 |---|---|---|
-| v0.1.0 | نصب یه‌خطی · سرور/کلاینت · چند سرویس · systemd · MIT | ✅ منتشر شد |
-| v0.2 | padding + jitter (مثل Netrix) · health endpoint `:19080` · multi-path + failover | 🚧 برنامه‌ریزی‌شده |
-| v0.3 | هستهٔ Rust خودمان `abrtc` (بدون rathole) · KCP اختیاری | 🚧 در حال کار (نسخهٔ اولیه ✅) |
-| … | TUN mode · متریک‌ها | 💡 ایده |
+| v0.1.0 | ابزار اولیه (rathole + nxl) | ✅ (legacy/) |
+| v0.2.x | هستهٔ Rust abrtc: Noise PSK + mux + padding | ✅ منتشر شد |
+| v0.3.0 | timeouts/limits · token-file · OS RNG · half-close · تست یکپارچه · installer sha256 | ✅ |
+| v0.4 | TLS/REALITY wrapper · padding bucket · multi-path/failover · IPv6 · health | 🚧 |
 
----
-
-## عیب‌یابی
-
-| مشکل | راه‌حل |
-|---|---|
-| `Address already in use` | پورت مشغول است → پورت دیگر بده (`nxl server 4100 …`) |
-| `connection refused` | فایروال پورت کنترل را بسته (`ufw allow 4000/tcp`) یا سرور ورودی خاموش است |
-| handshake/decrypt error | `TOKEN` یا `PUBLIC-KEY` اشتباه است؛ کلاینت را با خروجی دقیق سرور اجرا کن |
-| وصل است ولی سایت باز نمی‌شود | سرویس مقصد روی کلاینت بالا نیست (`127.0.0.1:1080` باید واقعاً listen کند) |
-| بعد از `nxl server` دوباره، کلاینت وصل نمی‌شود | کلید Noise عوض شده → `PUBLIC-KEY` جدید را در کلاینت بگذار |
-| سرویس بعد از ری‌استارت بالا نمی‌آید | `journalctl -u abrtunnel -n 100 --no-pager` |
-
----
-
-## سؤالات متداول
-
-**آیا سرور خروجی باید IP عمومی داشته باشد؟**
-نه. او کلاینت است و اتصال را شروع می‌کند. فقط سرور ورودی باید IP عمومی/پورت باز داشته باشد.
-
-**آیا می‌توانم چند کلاینت به یک سرور وصل کنم؟**
-هر سرور یک کلاینت دارد (کلید/توکن یکی است). برای چند کلاینت، چند پورت/سرور جدا بساز.
-
-**پورت ۴۰۰۰ را روی سرور ایران می‌بندند؟**
-اگر بستند، پورت دیگری بده (مثلاً ۴۱۰۰ یا ۵۴۴۳). تونل به شمارهٔ پورت وابسته نیست.
-
-**این فیلتر می‌شود؟**
-Noise تصادفی است و امضای پروتکل معروفی ندارد؛ ولی هر پروتکلی ممکن است روزی بسته شود — برای همین نقشهٔ راه چند مسیر (WS/CF، Hysteria2، padding) را پیش‌بینی کرده.
-
-**چقدر سرعت دارد؟**
-تست ما روی ۱ هسته / ۱GB: ~۷MB/s (≈۵۶ Mbps). گلوگاه معمولاً لینک است نه تونل.
-
-**آیا رایگان است؟**
-بله، MIT. هیچ سرور لایسنس یا حساب کاربری ندارد.
-
----
-
-
----
-
-## هستهٔ Rust خودمان — `abrtc`
-
-در پوشهٔ [`core/`](core/) یک هستهٔ تونل **از صفر با Rust** نوشته‌ایم (بدون rathole) — همان ایده:
-**TCP + Noise (PSK) + مالتی‌پلکسینگ استریم**، ولی کد و پروتکل مال خودمان.
-
-```
-core/src/main.rs   ~۳۵۰ خط Rust (tokio + snow + sha2)
-پروتکل:            frame = [type u8][stream_id u32][payload]  (طول‌دار، رمزنگاری‌شده)
-  OPEN(1) / DATA(2) / FIN(3) / PING(4)
-  هندشیک: Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s · PSK = SHA-256("abrtunnel-v1:" + token)
-```
-
-ساخت و اجرا:
-
-```bash
-cd core && cargo build --release      # خروجی: target/release/abrtc  (~۱MB)
-./target/release/abrtc server --bind 0.0.0.0:4000 --token TOKEN --service socks=127.0.0.1:1080
-./target/release/abrtc client --remote IP:4000 --token TOKEN --service socks=127.0.0.1:1080
-```
-
-- توکن اشتباه ⇒ هندشیک Noise شکست می‌خورد (`decrypt error`) و تونل باز نمی‌شود.
-- تست محلی انجام شد: `http=200` و ۱٫۴MB عبور داده از داخل تونل ✅
-- مزیت: کد کامل مال خودمان (MIT)؛ معایب: تازه‌کار است، هنوز padding/jitter و reconnect پیشرفته ندارد.
-
-## لایسنس و اعتبارها
-
-- لایسنس این ریپو: **MIT** — [LICENSE](LICENSE)
-- هستهٔ تونل: [rathole](https://github.com/rathole-org/rathole) (MIT) — اعتبار کامل به سازندگانش
-- منیجر و اسکریپت‌ها: نوشتهٔ **AbrTunnel contributors**
-
-```
-Copyright (c) 2026 AbrTunnel contributors
-```
+## لایسنس
+MIT — [LICENSE](LICENSE). اعتبار اولیهٔ الگو: پروژهٔ rathole (که در `legacy/` استفاده می‌شد).

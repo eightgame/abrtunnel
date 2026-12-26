@@ -28,15 +28,39 @@ const T_FIN: u8 = 3;
 const T_PING: u8 = 4;
 const MAX_FRAME: usize = 65535 + 64;
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+const MAX_CONNECTIONS: usize = 64;
+const MAX_STREAMS: usize = 256;
+const MAX_HANDSHAKES: usize = 16;
+
+static CONN_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+static HS_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+fn conn_sem() -> &'static Arc<tokio::sync::Semaphore> {
+    CONN_SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)))
+}
+fn hs_sem() -> &'static Arc<tokio::sync::Semaphore> {
+    HS_SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES)))
+}
 
 
 fn rnd() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-        .unwrap_or(0)
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    use std::io::Read;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static S: AtomicU64 = AtomicU64::new(0);
+    let mut x = S.load(Ordering::Relaxed);
+    if x == 0 {
+        let mut b = [0u8; 8];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let _ = f.read_exact(&mut b);
+        }
+        x = u64::from_le_bytes(b) | 1;
+    }
+    let z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    S.store(z, Ordering::Relaxed);
+    let mut z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// DATA payload: [u16 data_len][data][random padding 0..32]
@@ -177,6 +201,9 @@ async fn handle_visitor(
     name: String,
     ctx: Arc<ServerCtx>,
 ) {
+    if ctx.streams.lock().await.len() >= MAX_STREAMS {
+        return;
+    }
     let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
     let (vtx, mut vrx) = mpsc::channel::<Vec<u8>>(256);
     ctx.streams.lock().await.insert(id, vtx);
@@ -184,9 +211,8 @@ async fn handle_visitor(
 
     let (mut vr, mut vw) = visitor.into_split();
 
-    // visitor -> tunnel
+    // visitor -> tunnel (half-close: FIN only; the map entry is removed when the peer's FIN arrives)
     let tx = ctx.tx.clone();
-    let ctx2 = ctx.clone();
     tokio::spawn(async move {
         let mut buf = [0u8; 60000];
         loop {
@@ -200,7 +226,6 @@ async fn handle_visitor(
             }
         }
         let _ = tx.send(frame(T_FIN, id, &[])).await;
-        ctx2.streams.lock().await.remove(&id);
     });
 
     // tunnel -> visitor
@@ -219,7 +244,15 @@ async fn server_conn(
     psk: [u8; 32],
     active: Arc<Mutex<Option<Arc<ServerCtx>>>>,
 ) -> Result<()> {
-    let tr = hs_responder(&mut sock, &psk).await?;
+    let tr = {
+        let _p = hs_sem()
+            .acquire()
+            .await
+            .map_err(|_| anyhow!("handshake limiter closed"))?;
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, hs_responder(&mut sock, &psk))
+            .await
+            .map_err(|_| anyhow!("handshake timeout"))??
+    };
     let (mut rd, wr) = sock.into_split();
     let tr = Arc::new(Mutex::new(tr));
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(512);
@@ -243,7 +276,9 @@ async fn server_conn(
 
     let res: Result<()> = async {
         loop {
-            let f = read_frame(&mut rd, &tr).await?;
+            let f = tokio::time::timeout(IDLE_TIMEOUT, read_frame(&mut rd, &tr))
+                .await
+                .map_err(|_| anyhow!("idle timeout"))??;
             if f.len() < 5 {
                 continue;
             }
@@ -319,9 +354,24 @@ async fn run_server(bind: String, token: String, services: HashMap<String, Strin
         eprintln!("  service {n} -> listen {b}");
     }
     loop {
-        let (sock, peer) = l.accept().await?;
+        let (sock, peer) = match l.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("server: accept error: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let permit = match conn_sem().clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(_) => {
+                drop(sock);
+                continue;
+            }
+        };
         let active = active.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(e) = server_conn(sock, psk, active).await {
                 eprintln!("server: conn {peer} ended: {e}");
             }
@@ -339,7 +389,15 @@ async fn client_once(
     let mut sock = TcpStream::connect(remote)
         .await
         .map_err(|e| anyhow!("connect {remote}: {e}"))?;
-    let tr = hs_initiator(&mut sock, &psk).await?;
+    let tr = {
+        let _p = hs_sem()
+            .acquire()
+            .await
+            .map_err(|_| anyhow!("handshake limiter closed"))?;
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, hs_initiator(&mut sock, &psk))
+            .await
+            .map_err(|_| anyhow!("handshake timeout"))??
+    };
     let (mut rd, wr) = sock.into_split();
     let tr = Arc::new(Mutex::new(tr));
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(512);
@@ -372,7 +430,9 @@ async fn client_once(
     }
 
     loop {
-        let f = read_frame(&mut rd, &tr).await?;
+        let f = tokio::time::timeout(IDLE_TIMEOUT, read_frame(&mut rd, &tr))
+                .await
+                .map_err(|_| anyhow!("idle timeout"))??;
         if f.len() < 5 {
             continue;
         }
@@ -381,6 +441,10 @@ async fn client_once(
         let payload = &f[5..];
         match t {
             T_OPEN => {
+                if streams.lock().await.len() >= MAX_STREAMS {
+                    let _ = tx.send(frame(T_FIN, id, &[])).await;
+                    continue;
+                }
                 let name = String::from_utf8_lossy(payload).to_string();
                 let target = match targets.get(&name) {
                     Some(t) => t.clone(),
@@ -406,7 +470,6 @@ async fn client_once(
                         });
                         // target -> tunnel
                         let tx2 = tx.clone();
-                        let streams2 = streams.clone();
                         tokio::spawn(async move {
                             let mut buf = [0u8; 60000];
                             loop {
@@ -424,7 +487,6 @@ async fn client_once(
                                 }
                             }
                             let _ = tx2.send(frame(T_FIN, id, &[])).await;
-                            streams2.lock().await.remove(&id);
                         });
                     }
                     Err(e) => {
@@ -472,8 +534,9 @@ fn usage() -> ! {
     eprintln!(
         "abrtc {} — AbrTunnel core (TCP + Noise PSK + mux)\n\n\
          USAGE:\n  \
-         abrtc server --bind 0.0.0.0:4000 --token TOKEN --service NAME=LISTEN_ADDR [--service ...]\n  \
-         abrtc client --remote IP:PORT --token TOKEN --service NAME=TARGET_ADDR [--service ...]\n\n\
+         abrtc server --bind 0.0.0.0:4000 (--token TOKEN | --token-file FILE | ABRT_TOKEN=...) --service NAME=LISTEN_ADDR [...]\n  \
+         abrtc client --remote IP:PORT (--token TOKEN | --token-file FILE | ABRT_TOKEN=...) --service NAME=TARGET_ADDR [...]\n\n\
+         abrtc --version\n\n\
          NOTE: on the server a service's address is where visitors connect (bound locally);\n\
          \x20     on the client it is where the traffic is forwarded to.",
         env!("CARGO_PKG_VERSION")
@@ -491,6 +554,11 @@ async fn main() {
     let mut bind = String::new();
     let mut remote = String::new();
     let mut token = String::new();
+    let mut token_file = String::new();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("abrtc {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let mut services: HashMap<String, String> = HashMap::new();
 
     let mut i = 2;
@@ -501,6 +569,7 @@ async fn main() {
             "--bind" => bind = val,
             "--remote" => remote = val,
             "--token" => token = val,
+            "--token-file" => token_file = val,
             "--service" => {
                 if let Some((n, a)) = val.split_once('=') {
                     services.insert(n.to_string(), a.to_string());
@@ -518,6 +587,15 @@ async fn main() {
         i += 2;
     }
 
+    if token.is_empty() {
+        if !token_file.is_empty() {
+            token = std::fs::read_to_string(&token_file)
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default();
+        } else if let Ok(t) = std::env::var("ABRT_TOKEN") {
+            token = t.trim().to_string();
+        }
+    }
     if token.is_empty() || services.is_empty() {
         eprintln!("--token and at least one --service are required");
         usage();
