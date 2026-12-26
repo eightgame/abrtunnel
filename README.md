@@ -1,4 +1,4 @@
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Release](https://img.shields.io/github/v/release/shahabsahneh/abrtunnel?color=green)](https://github.com/shahabsahneh/abrtunnel/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Release](https://img.shields.io/github/v/release/eightgame/abrtunnel?color=green)](https://github.com/eightgame/abrtunnel/releases)
 
 # AbrTunnel
 
@@ -12,7 +12,7 @@ Free, MIT, no license server, no account. Works on any RFC1920/22… no — on a
 ## Install (both servers)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shahabsahneh/abrtunnel/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install.sh | bash
 ```
 
 It installs `/usr/local/bin/rathole` (v0.5.0) and `/usr/local/bin/abrtunnel` (= `nxl`).

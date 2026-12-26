@@ -16,7 +16,7 @@ install -m755 "$tmp/rathole" "$BIN_DIR/rathole"
 echo "[*] installing nxl..."
 if [ -f ./nxl.py ]; then install -m755 ./nxl.py "$BIN_DIR/nxl"
 else
-  curl -fsSL -o "$BIN_DIR/nxl" "https://raw.githubusercontent.com/shahabsahneh/abrtunnel/main/nxl.py"
+  curl -fsSL -o "$BIN_DIR/nxl" "https://raw.githubusercontent.com/eightgame/abrtunnel/main/nxl.py"
   chmod 755 "$BIN_DIR/nxl"
 fi
 ln -sf "$BIN_DIR/nxl" "$BIN_DIR/abrtunnel"

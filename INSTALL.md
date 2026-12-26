@@ -18,7 +18,7 @@ AbrTunnel = هستهٔ **rathole** (TCP + Noise + SMUX) + منیجر **nxl** (پ
 ## ۱) نصب (روی **هر دو** سرور) — یک خط
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shahabsahneh/abrtunnel/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eightgame/abrtunnel/main/install.sh | bash
 ```
 
 چه کاری می‌کند؟
@@ -44,7 +44,7 @@ python3 -c "import zipfile;zipfile.ZipFile('rathole-x86_64-unknown-linux-gnu.zip
 install -m755 rathole /usr/local/bin/rathole
 
 # منیجر nxl
-curl -fsSL -o /usr/local/bin/nxl https://raw.githubusercontent.com/shahabsahneh/abrtunnel/main/nxl.py
+curl -fsSL -o /usr/local/bin/nxl https://raw.githubusercontent.com/eightgame/abrtunnel/main/nxl.py
 chmod 755 /usr/local/bin/nxl
 ln -sf /usr/local/bin/nxl /usr/local/bin/abrtunnel
 ```
