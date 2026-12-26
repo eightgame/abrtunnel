@@ -1,0 +1,22 @@
+[package]
+name = "abrtunnel-core"
+version = "0.1.0"
+edition = "2021"
+description = "AbrTunnel core: TCP + Noise(PSK) + multiplexed streams (Rust)"
+license = "MIT"
+
+[[bin]]
+name = "abrtc"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time"] }
+snow = "0.9"
+sha2 = "0.10"
+anyhow = "1"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = true

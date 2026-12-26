@@ -217,7 +217,7 @@ local_addr = "127.0.0.1:1080"
 |---|---|---|
 | v0.1.0 | نصب یه‌خطی · سرور/کلاینت · چند سرویس · systemd · MIT | ✅ منتشر شد |
 | v0.2 | padding + jitter (مثل Netrix) · health endpoint `:19080` · multi-path + failover | 🚧 برنامه‌ریزی‌شده |
-| v0.3 | هستهٔ Rust خودمان (فورک rathole با امکانات اختصاصی) · KCP اختیاری | 🗓 آینده |
+| v0.3 | هستهٔ Rust خودمان `abrtc` (بدون rathole) · KCP اختیاری | 🚧 در حال کار (نسخهٔ اولیه ✅) |
 | … | TUN mode · متریک‌ها | 💡 ایده |
 
 ---
@@ -256,6 +256,33 @@ Noise تصادفی است و امضای پروتکل معروفی ندارد؛ �
 بله، MIT. هیچ سرور لایسنس یا حساب کاربری ندارد.
 
 ---
+
+
+---
+
+## هستهٔ Rust خودمان — `abrtc`
+
+در پوشهٔ [`core/`](core/) یک هستهٔ تونل **از صفر با Rust** نوشته‌ایم (بدون rathole) — همان ایده:
+**TCP + Noise (PSK) + مالتی‌پلکسینگ استریم**، ولی کد و پروتکل مال خودمان.
+
+```
+core/src/main.rs   ~۳۵۰ خط Rust (tokio + snow + sha2)
+پروتکل:            frame = [type u8][stream_id u32][payload]  (طول‌دار، رمزنگاری‌شده)
+  OPEN(1) / DATA(2) / FIN(3) / PING(4)
+  هندشیک: Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s · PSK = SHA-256("abrtunnel-v1:" + token)
+```
+
+ساخت و اجرا:
+
+```bash
+cd core && cargo build --release      # خروجی: target/release/abrtc  (~۱MB)
+./target/release/abrtc server --bind 0.0.0.0:4000 --token TOKEN --service socks=127.0.0.1:1080
+./target/release/abrtc client --remote IP:4000 --token TOKEN --service socks=127.0.0.1:1080
+```
+
+- توکن اشتباه ⇒ هندشیک Noise شکست می‌خورد (`decrypt error`) و تونل باز نمی‌شود.
+- تست محلی انجام شد: `http=200` و ۱٫۴MB عبور داده از داخل تونل ✅
+- مزیت: کد کامل مال خودمان (MIT)؛ معایب: تازه‌کار است، هنوز padding/jitter و reconnect پیشرفته ندارد.
 
 ## لایسنس و اعتبارها
 
